@@ -125,58 +125,65 @@ def display_decimal(value: Decimal, max_places: int = 8) -> str:
 
 def assert_ok(response: Any, action: str) -> None:
     if not isinstance(response, dict) or response.get("code") != "0":
-        raise RuntimeError(f"{action} 失败：{response}")
+        raise RuntimeError(f"{action} failed: {response}")
 
     for item in response.get("data") or []:
         if isinstance(item, dict) and item.get("sCode") not in (None, "", "0"):
             message = item.get("sMsg") or item.get("sCode")
-            raise RuntimeError(f"{action} 失败：{message}")
+            raise RuntimeError(f"{action} failed: {message}")
 
 
 def parse_decimal(label: str, raw_value: str) -> Decimal:
     value = raw_value.strip()
     if not value:
-        raise ValueError(f"请填写“{label}”")
+        raise ValueError(f'Please enter "{label}".')
     try:
         result = Decimal(value)
     except InvalidOperation as exc:
-        raise ValueError(f"“{label}”必须是数字") from exc
+        raise ValueError(f'"{label}" must be a number.') from exc
     if not result.is_finite():
-        raise ValueError(f"“{label}”必须是有限数字")
+        raise ValueError(f'"{label}" must be a finite number.')
     return result
 
 
 def parse_trade_input(values: dict[str, str]) -> TradeInput:
-    money = parse_decimal("资金", values["money"])
-    max_lose = parse_decimal("最大亏损比例", values["max_lose"])
-    bnf = parse_decimal("止盈倍数", values["bnf"])
-    leverage_value = parse_decimal("杠杆倍数", values["lever"])
-    entry_px = parse_decimal("入场限价", values["entry_px"])
-    sl_trigger = parse_decimal("止损触发价", values["sl_trigger"])
+    money = parse_decimal("Capital", values["money"])
+    max_lose = parse_decimal("Maximum loss ratio", values["max_lose"])
+    bnf = parse_decimal("Take-profit multiple", values["bnf"])
+    leverage_value = parse_decimal("Leverage", values["lever"])
+    entry_px = parse_decimal("Limit entry price", values["entry_px"])
+    sl_trigger = parse_decimal("Stop-loss trigger", values["sl_trigger"])
     inst_id = values["inst_id"].strip().upper()
 
     if money <= 0:
-        raise ValueError("资金必须大于 0")
+        raise ValueError("Capital must be greater than 0.")
     if not Decimal("0") < max_lose < Decimal("1"):
-        raise ValueError("最大亏损比例必须大于 0 且小于 1，例如 0.02")
+        raise ValueError(
+            "Maximum loss ratio must be greater than 0 and less than 1, "
+            "for example 0.02."
+        )
     if bnf <= 0:
-        raise ValueError("止盈倍数必须大于 0")
+        raise ValueError("Take-profit multiple must be greater than 0.")
     if leverage_value != leverage_value.to_integral_value():
-        raise ValueError("杠杆倍数必须是整数")
+        raise ValueError("Leverage must be an integer.")
     lever = int(leverage_value)
     if not 1 <= lever <= 125:
-        raise ValueError("杠杆倍数必须在 1 到 125 之间")
+        raise ValueError("Leverage must be between 1 and 125.")
     if not inst_id:
-        raise ValueError("请填写“合约 ID”")
+        raise ValueError('Please enter "Instrument ID".')
     if not inst_id.endswith("-USDT-SWAP"):
         raise ValueError(
-            "当前工具只支持 USDT 正向永续合约，"
-            "合约 ID 应以 -USDT-SWAP 结尾"
+            "This tool supports only USDT-margined linear perpetual swaps. "
+            "The instrument ID must end with -USDT-SWAP."
         )
     if entry_px <= 0 or sl_trigger <= 0:
-        raise ValueError("入场限价和止损触发价必须大于 0")
+        raise ValueError(
+            "Limit entry price and stop-loss trigger must be greater than 0."
+        )
     if entry_px == sl_trigger:
-        raise ValueError("止损触发价不能等于入场限价")
+        raise ValueError(
+            "Stop-loss trigger cannot equal the limit entry price."
+        )
 
     return TradeInput(
         money=money,
@@ -192,19 +199,21 @@ def parse_trade_input(values: dict[str, str]) -> TradeInput:
 def instrument_spec_from_response(
     response: Any, inst_id: str
 ) -> InstrumentSpec:
-    assert_ok(response, "读取合约规则")
+    assert_ok(response, "Loading instrument rules")
     data = response.get("data") or []
     if not data:
-        raise ValueError(f"未找到合约：{inst_id}")
+        raise ValueError(f"Instrument not found: {inst_id}")
 
     instrument = data[0]
     if instrument.get("state") != "live":
         raise ValueError(
-            f"合约当前不可交易：{inst_id}（state={instrument.get('state')}）"
+            f"Instrument is not tradable: {inst_id} "
+            f"(state={instrument.get('state')})"
         )
     if instrument.get("ctType") != "linear":
         raise ValueError(
-            f"当前只支持正向合约，{inst_id} 的 ctType={instrument.get('ctType')}"
+            "Only linear contracts are supported. "
+            f"{inst_id} has ctType={instrument.get('ctType')}."
         )
 
     try:
@@ -214,11 +223,15 @@ def instrument_spec_from_response(
         min_size = Decimal(instrument["minSz"])
         tick_size = Decimal(instrument["tickSz"])
     except (InvalidOperation, KeyError) as exc:
-        raise ValueError(f"合约规则数据不完整：{instrument}") from exc
+        raise ValueError(
+            f"Instrument rules are incomplete: {instrument}"
+        ) from exc
 
     contract_base_size = contract_value * contract_multiplier
     if min(contract_base_size, lot_size, min_size, tick_size) <= 0:
-        raise ValueError(f"合约规则包含无效数值：{instrument}")
+        raise ValueError(
+            f"Instrument rules contain invalid values: {instrument}"
+        )
 
     return InstrumentSpec(
         contract_base_size=contract_base_size,
@@ -236,10 +249,13 @@ def instrument_spec_from_response(
 def position_tier_from_response(
     response: Any, order_size: Decimal
 ) -> PositionTier:
-    assert_ok(response, "读取维持保证金档位")
+    assert_ok(response, "Loading position tiers")
     data = response.get("data") or []
     if not data:
-        raise ValueError("OKX 未返回维持保证金档位，无法估算强平价")
+        raise ValueError(
+            "OKX returned no position tiers; liquidation price "
+            "cannot be estimated."
+        )
 
     for item in data:
         try:
@@ -248,7 +264,9 @@ def position_tier_from_response(
             maintenance_margin_rate = Decimal(item["mmr"])
             max_leverage = Decimal(item["maxLever"])
         except (InvalidOperation, KeyError) as exc:
-            raise ValueError(f"维持保证金档位数据不完整：{item}") from exc
+            raise ValueError(
+                f"Position tier data is incomplete: {item}"
+            ) from exc
 
         values = (
             min_size,
@@ -257,14 +275,18 @@ def position_tier_from_response(
             max_leverage,
         )
         if any(not value.is_finite() for value in values):
-            raise ValueError(f"维持保证金档位包含非有限数值：{item}")
+            raise ValueError(
+                f"Position tier contains non-finite values: {item}"
+            )
         if (
             min_size < 0
             or max_size <= 0
             or maintenance_margin_rate < 0
             or max_leverage <= 0
         ):
-            raise ValueError(f"维持保证金档位包含无效数值：{item}")
+            raise ValueError(
+                f"Position tier contains invalid values: {item}"
+            )
 
         if min_size <= order_size <= max_size:
             return PositionTier(
@@ -276,23 +298,24 @@ def position_tier_from_response(
             )
 
     raise ValueError(
-        f"下单数量 {decimal_str(order_size)} 超出 OKX 返回的仓位档位范围"
+        f"Order size {decimal_str(order_size)} is outside the position-tier "
+        "range returned by OKX."
     )
 
 
 def trading_fee_rates_from_response(
     response: Any, fee_group_id: str
 ) -> TradingFeeRates:
-    assert_ok(response, "读取账户手续费率")
+    assert_ok(response, "Loading account fee rates")
     data = response.get("data") or []
     if not data:
-        raise ValueError("OKX 未返回账户手续费率")
+        raise ValueError("OKX returned no account fee rates.")
 
     fee_data = data[0]
     groups = fee_data.get("feeGroup") or []
     if groups:
         if not all(isinstance(group, dict) for group in groups):
-            raise ValueError("OKX 手续费分组数据格式无效")
+            raise ValueError("OKX returned invalid fee-group data.")
         if fee_group_id:
             selected_group = next(
                 (
@@ -307,15 +330,16 @@ def trading_fee_rates_from_response(
                     str(group.get("groupId") or "?") for group in groups
                 )
                 raise ValueError(
-                    "OKX 未返回当前合约对应的手续费分组 "
-                    f"{fee_group_id}（已返回：{returned_group_ids}）"
+                    "OKX did not return fee group "
+                    f"{fee_group_id} for this instrument "
+                    f"(returned: {returned_group_ids})."
                 )
         elif len(groups) == 1:
             selected_group = groups[0]
         else:
             raise ValueError(
-                "合约规则未提供手续费分组 ID，"
-                "无法从 OKX 返回的多个手续费分组中安全选择"
+                "The instrument rules did not provide a fee-group ID, so a "
+                "fee rate cannot be selected safely from multiple groups."
             )
 
         maker_raw = selected_group.get("maker")
@@ -331,12 +355,12 @@ def trading_fee_rates_from_response(
         selected_group_id = fee_group_id
 
     try:
-        # OKX API：负数表示收取佣金，正数表示返佣。
+        # OKX API: negative rates are commissions; positive rates are rebates.
         maker_cost_rate = -Decimal(str(maker_raw))
         taker_cost_rate = -Decimal(str(taker_raw))
     except InvalidOperation as exc:
         raise ValueError(
-            f"OKX 手续费率无效：maker={maker_raw}, taker={taker_raw}"
+            f"Invalid OKX fee rates: maker={maker_raw}, taker={taker_raw}"
         ) from exc
 
     for name, rate in (
@@ -344,7 +368,7 @@ def trading_fee_rates_from_response(
         ("taker", taker_cost_rate),
     ):
         if not rate.is_finite() or abs(rate) >= Decimal("0.1"):
-            raise ValueError(f"OKX {name} 手续费率异常：{rate}")
+            raise ValueError(f"Abnormal OKX {name} fee rate: {rate}")
 
     return TradingFeeRates(
         maker_cost_rate=maker_cost_rate,
@@ -381,16 +405,18 @@ def calculate_preview(
 ) -> OrderPreview:
     if params.entry_px % instrument.tick_size != 0:
         raise ValueError(
-            f"入场限价必须是价格步长 {decimal_str(instrument.tick_size)} 的整数倍"
+            "Limit entry price must be a multiple of the price tick "
+            f"{decimal_str(instrument.tick_size)}."
         )
     if params.sl_trigger % instrument.tick_size != 0:
         raise ValueError(
-            f"止损触发价必须是价格步长 {decimal_str(instrument.tick_size)} 的整数倍"
+            "Stop-loss trigger must be a multiple of the price tick "
+            f"{decimal_str(instrument.tick_size)}."
         )
 
     is_long = params.sl_trigger < params.entry_px
     direction_sign = Decimal("1") if is_long else Decimal("-1")
-    direction = "开多" if is_long else "开空"
+    direction = "Long" if is_long else "Short"
     position_side = "long" if is_long else "short"
     open_side = "buy" if is_long else "sell"
 
@@ -406,31 +432,41 @@ def calculate_preview(
         + params.sl_trigger * stop_loss_fee_rate
     )
     if net_stop_loss_per_base <= 0:
-        raise ValueError("含手续费的单位止损风险必须大于 0")
+        raise ValueError(
+            "Net stop-loss risk per base unit must be greater than 0."
+        )
 
-    # 净止盈 = bnf × 净止损：
+    # Net take-profit reward = bnf * net stop-loss risk:
     # d*(tp-entry) - entry*f_open - tp*f_tp
     #   = bnf*(abs(entry-stop) + entry*f_open + stop*f_sl)
     denominator = direction_sign - take_profit_fee_rate
     if denominator == 0:
-        raise ValueError("止盈手续费率导致止盈公式分母为 0")
+        raise ValueError(
+            "The take-profit fee rate makes the formula denominator zero."
+        )
     raw_take_profit = (
         direction_sign * params.entry_px
         + params.entry_px * opening_fee_rate
         + params.bnf * net_stop_loss_per_base
     ) / denominator
 
-    # 为确保扣费后的盈亏比不低于 bnf，多单向上、空单向下取整。
+    # Preserve net reward/risk >= bnf: round long up and short down.
     take_profit_rounding = ROUND_UP if is_long else ROUND_DOWN
     take_profit = (
         raw_take_profit / instrument.tick_size
     ).to_integral_value(rounding=take_profit_rounding) * instrument.tick_size
     if take_profit <= 0:
-        raise ValueError("计算出的止盈价小于等于 0，请降低止盈倍数")
+        raise ValueError(
+            "Calculated take-profit price is not positive. "
+            "Reduce the take-profit multiple."
+        )
     if (is_long and take_profit <= params.entry_px) or (
         not is_long and take_profit >= params.entry_px
     ):
-        raise ValueError("止盈价按价格步长取整后等于入场价，请提高止盈倍数")
+        raise ValueError(
+            "The rounded take-profit price is on the wrong side of the "
+            "entry price. Increase the take-profit multiple."
+        )
 
     raw_size = risk_budget / (
         instrument.contract_base_size * net_stop_loss_per_base
@@ -440,9 +476,10 @@ def calculate_preview(
     ).to_integral_value(rounding=ROUND_DOWN) * instrument.lot_size
     if order_size < instrument.min_size:
         raise ValueError(
-            "计算出的下单数量 "
-            f"{decimal_str(order_size)} 小于最小下单数量 "
-            f"{decimal_str(instrument.min_size)}；请提高资金/风险比例"
+            "Calculated order size "
+            f"{decimal_str(order_size)} is below the minimum "
+            f"{decimal_str(instrument.min_size)}. Increase capital or the "
+            "maximum loss ratio."
         )
 
     notional = order_size * instrument.contract_base_size * params.entry_px
@@ -495,9 +532,10 @@ def add_liquidation_estimate(
     leverage = Decimal(params.lever)
     if leverage > position_tier.max_leverage:
         raise ValueError(
-            f"本次仓位属于档位 {position_tier.tier}，"
-            f"最大杠杆为 {decimal_str(position_tier.max_leverage)}；"
-            f"当前填写了 {params.lever} 倍"
+            f"This position belongs to tier {position_tier.tier}, whose "
+            "maximum leverage is "
+            f"{decimal_str(position_tier.max_leverage)}. "
+            f"The entered leverage is {params.lever}."
         )
 
     liquidation_fee_rate = max(
@@ -509,7 +547,10 @@ def add_liquidation_estimate(
     if preview.position_side == "long":
         denominator = Decimal("1") - mmr_with_buffer
         if denominator <= 0:
-            raise ValueError("维持保证金率过高，无法估算多单强平价")
+            raise ValueError(
+                "The maintenance margin rate is too high to estimate the "
+                "long liquidation price."
+            )
         raw_liquidation_price = (
             params.entry_px
             * (Decimal("1") - Decimal("1") / leverage)
@@ -597,16 +638,19 @@ def load_credentials() -> tuple[str, str, str]:
     missing = [name for name, value in zip(names, credentials) if not value]
     if missing:
         raise RuntimeError(
-            f"{ENV_PATH.name} 缺少 OKX 凭证：{', '.join(missing)}"
+            f"{ENV_PATH.name} is missing OKX credentials: "
+            f"{', '.join(missing)}"
         )
     return credentials
 
 
 def usdt_balance_from_response(response: Any) -> AccountBalance:
-    assert_ok(response, "读取 USDT 账户余额")
+    assert_ok(response, "Loading USDT account balance")
     account_data = response.get("data") or []
     if not account_data:
-        raise RuntimeError("读取 USDT 账户余额失败：返回数据为空")
+        raise RuntimeError(
+            "Loading USDT account balance failed: empty response data."
+        )
 
     details = account_data[0].get("details") or []
     usdt_detail = next(
@@ -624,11 +668,11 @@ def usdt_balance_from_response(response: Any) -> AccountBalance:
             amount = Decimal(raw_value)
         except InvalidOperation as exc:
             raise RuntimeError(
-                f"OKX 返回的 USDT {field} 不是有效数字：{raw_value}"
+                f"OKX returned a non-numeric USDT {field}: {raw_value}"
             ) from exc
         if not amount.is_finite() or amount < 0:
             raise RuntimeError(
-                f"OKX 返回的 USDT {field} 无效：{raw_value}"
+                f"OKX returned an invalid USDT {field}: {raw_value}"
             )
         return AccountBalance(amount=amount, source_field=field)
 
@@ -667,10 +711,12 @@ def submit_order(preview: OrderPreview) -> SubmitResult:
 
     try:
         config_response = account_api.get_account_config()
-        assert_ok(config_response, "读取账户配置")
+        assert_ok(config_response, "Loading account configuration")
         config_data = config_response.get("data") or []
         if not config_data:
-            raise RuntimeError("读取账户配置失败：返回数据为空")
+            raise RuntimeError(
+                "Loading account configuration failed: empty response data."
+            )
         position_mode = config_data[0].get("posMode")
         if position_mode == "long_short_mode":
             order_position_side = preview.position_side
@@ -679,7 +725,9 @@ def submit_order(preview: OrderPreview) -> SubmitResult:
             order_position_side = "net"
             leverage_position_side = ""
         else:
-            raise RuntimeError(f"不支持的账户持仓模式：{position_mode}")
+            raise RuntimeError(
+                f"Unsupported account position mode: {position_mode}"
+            )
 
         leverage_response = account_api.set_leverage(
             instId=preview.params.inst_id,
@@ -687,7 +735,7 @@ def submit_order(preview: OrderPreview) -> SubmitResult:
             mgnMode=MARGIN_MODE,
             posSide=leverage_position_side,
         )
-        assert_ok(leverage_response, "设置杠杆")
+        assert_ok(leverage_response, "Setting leverage")
 
         order_response = trade_api.place_order(
             instId=preview.params.inst_id,
@@ -706,11 +754,14 @@ def submit_order(preview: OrderPreview) -> SubmitResult:
                 }
             ],
         )
-        assert_ok(order_response, "提交开仓订单")
+        assert_ok(order_response, "Submitting entry order")
         order_data = order_response.get("data") or []
         order_id = order_data[0].get("ordId") if order_data else None
         if not order_id:
-            raise RuntimeError(f"提交成功但未返回订单 ID：{order_response}")
+            raise RuntimeError(
+                "Order was submitted but no order ID was returned: "
+                f"{order_response}"
+            )
         return SubmitResult(order_id=order_id, position_mode=position_mode)
     finally:
         account_api.close()
@@ -719,7 +770,10 @@ def submit_order(preview: OrderPreview) -> SubmitResult:
 
 def liquidation_warning_text(preview: OrderPreview) -> str:
     if preview.liquidation_price is None:
-        return "⚠️ 无法估算强平价，请勿仅依赖本工具判断强平风险。"
+        return (
+            "⚠️ Liquidation price cannot be estimated. Do not rely on this "
+            "tool alone to assess liquidation risk."
+        )
 
     price_gap = abs(
         preview.params.sl_trigger - preview.liquidation_price
@@ -727,24 +781,26 @@ def liquidation_warning_text(preview: OrderPreview) -> str:
     gap_ratio = price_gap / preview.params.entry_px * Decimal("100")
     if preview.liquidation_status == "beyond":
         return (
-            "🚨 严重警告：止损价已经到达或越过预估强平价，"
-            "行情可能先触发强平，再到达止损价。"
+            "🚨 CRITICAL: The stop-loss price is at or beyond the estimated "
+            "liquidation price. Liquidation may occur before the stop loss."
         )
     if preview.liquidation_status == "near":
         proximity = (
             preview.liquidation_proximity_ratio or Decimal("0")
         ) * Decimal("100")
         return (
-            "⚠️ 强平接近警告：止损价与预估强平价仅相差 "
+            "⚠️ LIQUIDATION PROXIMITY: The stop-loss price is only "
             f"{display_decimal(price_gap)}"
-            f"（入场价的 {display_decimal(gap_ratio)}%；"
-            f"安全间隔占入场至强平距离的 "
-            f"{display_decimal(proximity)}%）。"
+            " away from the estimated liquidation price "
+            f"({display_decimal(gap_ratio)}% of entry; the safety gap is "
+            f"{display_decimal(proximity)}% of the entry-to-liquidation "
+            "distance)."
         )
     return (
-        "强平检查：止损价位于预估强平价的安全一侧，"
-        f"二者相差 {display_decimal(price_gap)}"
-        f"（入场价的 {display_decimal(gap_ratio)}%）。"
+        "Liquidation check: The stop-loss price is on the safer side of the "
+        f"estimated liquidation price, with a gap of "
+        f"{display_decimal(price_gap)} "
+        f"({display_decimal(gap_ratio)}% of entry)."
     )
 
 
@@ -759,71 +815,100 @@ def format_preview(preview: OrderPreview) -> str:
         preview.stop_distance_ratio * Decimal(params.lever)
     )
     if preview.liquidation_price is None:
-        liquidation_price_line = "预估强平价：不可用"
-        tier_line = "维持保证金档位：不可用"
+        liquidation_price_line = "Estimated liquidation price: unavailable"
+        tier_line = "Position tier: unavailable"
     else:
         liquidation_price_line = (
-            "预估强平价（标记价）："
+            "Estimated liquidation price (mark price): "
             f"{decimal_str(preview.liquidation_price)}"
         )
         tier_line = (
-            f"维持保证金档位：{preview.position_tier}；"
-            "MMR："
-            f"{display_decimal((preview.maintenance_margin_rate or Decimal('0')) * 100)}%；"
-            f"档位最大杠杆：{decimal_str(preview.tier_max_leverage or Decimal('0'))}"
+            f"Position tier: {preview.position_tier}; "
+            "MMR: "
+            f"{display_decimal((preview.maintenance_margin_rate or Decimal('0')) * 100)}%; "
+            "tier max leverage: "
+            f"{decimal_str(preview.tier_max_leverage or Decimal('0'))}"
         )
     lines = [
-        "环境：实盘（仅实盘）",
-        f"方向：{preview.direction}",
-        f"合约：{params.inst_id}",
-        f"入场限价：{decimal_str(params.entry_px)}",
+        "Environment: Live only",
+        f"Direction: {preview.direction}",
+        f"Instrument: {params.inst_id}",
+        f"Limit entry price: {decimal_str(params.entry_px)}",
         (
-            f"止损触发价：{decimal_str(params.sl_trigger)}"
-            "（OKX 默认最新价触发，触发后市价止损）"
+            f"Stop-loss trigger: {decimal_str(params.sl_trigger)} "
+            "(OKX uses last price by default; market order after trigger)"
         ),
-        f"止盈限价：{decimal_str(preview.take_profit)}",
+        f"Take-profit limit: {decimal_str(preview.take_profit)}",
         liquidation_price_line,
         liquidation_warning_text(preview),
         tier_line,
         (
-            f"账户手续费档位：{preview.fee_rates.level or '未知'}；"
-            f"分组：{preview.fee_rates.group_id or '未知'}"
+            f"Account fee tier: {preview.fee_rates.level or 'unknown'}; "
+            f"group: {preview.fee_rates.group_id or 'unknown'}"
         ),
         (
-            "手续费成本率："
-            f"maker {display_decimal(preview.fee_rates.maker_cost_rate * 100, 6)}%；"
-            f"taker {display_decimal(preview.fee_rates.taker_cost_rate * 100, 6)}%；"
-            "开仓/止盈按较高者，止损按 taker"
+            "Fee cost rates: "
+            f"maker {display_decimal(preview.fee_rates.maker_cost_rate * 100, 6)}%; "
+            f"taker {display_decimal(preview.fee_rates.taker_cost_rate * 100, 6)}%; "
+            "entry/TP use the higher rate; stop loss uses taker"
         ),
-        f"下单数量：{decimal_str(preview.order_size)} 张",
-        f"名义价值：{display_decimal(preview.notional)} USDT",
-        f"预估保证金：{display_decimal(preview.estimated_margin)} USDT",
+        f"Order size: {decimal_str(preview.order_size)} contracts",
+        f"Notional value: {display_decimal(preview.notional)} USDT",
+        f"Estimated margin: {display_decimal(preview.estimated_margin)} USDT",
         (
-            "预估开仓占用（保证金 + 开仓手续费）："
+            "Estimated opening requirement (margin + opening fee): "
             f"{display_decimal(preview.estimated_margin + max(Decimal('0'), preview.opening_fee))} "
             "USDT"
         ),
-        f"风险预算：{display_decimal(preview.risk_budget)} USDT",
-        f"预计开仓手续费：{display_decimal(preview.opening_fee)} USDT",
-        f"预计止盈平仓手续费：{display_decimal(preview.take_profit_fee)} USDT",
-        f"预计止损市价手续费：{display_decimal(preview.stop_loss_fee)} USDT",
-        f"取整后净风险（含手续费）：{display_decimal(preview.actual_risk)} USDT",
-        f"取整后净盈亏比（含手续费）：{display_decimal(actual_ratio)}",
-        f"止损距离：{display_decimal(preview.stop_distance_ratio * 100)}%",
-        f"止损距离 × 杠杆：{display_decimal(leveraged_stop_move * 100)}%",
+        f"Risk budget: {display_decimal(preview.risk_budget)} USDT",
+        f"Estimated opening fee: {display_decimal(preview.opening_fee)} USDT",
         (
-            "提醒：预估保证金与开仓手续费合计高于填写的资金，"
-            "订单可能因余额不足而失败。"
+            "Estimated take-profit closing fee: "
+            f"{display_decimal(preview.take_profit_fee)} USDT"
+        ),
+        (
+            "Estimated market stop-loss fee: "
+            f"{display_decimal(preview.stop_loss_fee)} USDT"
+        ),
+        (
+            "Rounded net risk (fees included): "
+            f"{display_decimal(preview.actual_risk)} USDT"
+        ),
+        (
+            "Rounded net reward-to-risk ratio (fees included): "
+            f"{display_decimal(actual_ratio)}"
+        ),
+        (
+            "Stop distance: "
+            f"{display_decimal(preview.stop_distance_ratio * 100)}%"
+        ),
+        (
+            "Stop distance x leverage: "
+            f"{display_decimal(leveraged_stop_move * 100)}%"
+        ),
+        (
+            "WARNING: Estimated margin plus the opening fee exceeds the "
+            "entered capital. The order may fail due to insufficient balance."
             if preview.margin_warning
-            else "检查通过：预估保证金与开仓手续费合计未超过填写的资金。"
+            else (
+                "Check passed: Estimated margin plus the opening fee does "
+                "not exceed the entered capital."
+            )
         ),
-        "风险和止盈已包含交易手续费，但不包含止损滑点与资金费。",
         (
-            "强平价假设当前没有同方向逐仓持仓、没有追加保证金，"
-            "并使用账户 taker 手续费率；实际强平以 OKX "
-            "标记价格和账户显示为准。"
+            "Risk and take-profit calculations include trading fees but "
+            "exclude stop-loss slippage and funding fees."
         ),
-        "附带止盈止损将在主限价单完全成交后生效。",
+        (
+            "The liquidation estimate assumes no existing isolated position "
+            "in the same direction and no added margin, and uses the account "
+            "taker fee rate. Use the OKX mark price and account display as "
+            "the authoritative values."
+        ),
+        (
+            "Attached take-profit and stop-loss orders become active after "
+            "the main limit order is fully filled."
+        ),
     ]
     return "\n".join(lines)
 
@@ -840,13 +925,13 @@ class TradingApp:
     }
 
     FIELD_LABELS = (
-        ("money", "资金（USDT 权益）"),
-        ("max_lose", "最大亏损比例"),
-        ("bnf", "止盈倍数"),
-        ("lever", "杠杆倍数"),
-        ("inst_id", "合约 ID"),
-        ("entry_px", "入场限价"),
-        ("sl_trigger", "止损触发价"),
+        ("money", "Capital (USDT Equity)"),
+        ("max_lose", "Maximum Loss Ratio"),
+        ("bnf", "Take-Profit Multiple"),
+        ("lever", "Leverage"),
+        ("inst_id", "Instrument ID"),
+        ("entry_px", "Limit Entry Price"),
+        ("sl_trigger", "Stop-Loss Trigger"),
     )
 
     def __init__(
@@ -857,15 +942,17 @@ class TradingApp:
     ) -> None:
         self.root = root
         self.new_window_callback = new_window_callback
-        self.root.title(f"OKX 轻量开仓工具 #{window_number}")
-        self.root.geometry("640x700")
-        self.root.minsize(580, 650)
+        self.root.title(f"OKX Lightweight Entry Tool #{window_number}")
+        self.root.geometry("720x700")
+        self.root.minsize(660, 650)
 
         self.values = {
             name: tk.StringVar(value=value)
             for name, value in self.DEFAULTS.items()
         }
-        self.status = tk.StringVar(value="正在读取 OKX 实盘账户 USDT 权益……")
+        self.status = tk.StringVar(
+            value="Loading live OKX account USDT equity..."
+        )
         self.result_queue: queue.Queue[
             tuple[str, int, object]
         ] = queue.Queue()
@@ -895,18 +982,18 @@ class TradingApp:
 
         title = ttk.Label(
             header,
-            text="OKX 永续合约开仓",
+            text="OKX Perpetual Entry Tool",
             font=("", 17, "bold"),
         )
         title.grid(row=0, column=0, sticky="w")
 
         ttk.Button(
             header,
-            text="新建交易窗口",
+            text="New Trading Window",
             command=self.new_window_callback,
         ).grid(row=0, column=1, sticky="e", padx=(12, 0))
 
-        form = ttk.LabelFrame(outer, text="交易参数", padding=12)
+        form = ttk.LabelFrame(outer, text="Trade Parameters", padding=12)
         form.grid(row=1, column=0, sticky="ew")
         form.columnconfigure(1, weight=1)
 
@@ -926,8 +1013,8 @@ class TradingApp:
             if name == "money":
                 self.balance_button = ttk.Button(
                     form,
-                    text="刷新",
-                    width=7,
+                    text="Refresh",
+                    width=9,
                     command=self._start_balance_fetch,
                 )
                 self.balance_button.grid(
@@ -939,54 +1026,26 @@ class TradingApp:
                 )
                 self.form_widgets.append(self.balance_button)
 
-        ttk.Label(
-            form,
-            text="⚠ 仅实盘：预览后点击“确认开仓”会发送真实订单",
-            foreground="#b00020",
-            font=("", 11, "bold"),
-        ).grid(
-            row=len(self.FIELD_LABELS),
-            column=0,
-            columnspan=3,
-            sticky="w",
-            pady=(10, 2),
-        )
-
-        ttk.Label(
-            form,
-            text=(
-                "资金自动读取 USDT 币种权益；默认风险 0.02、"
-                "止盈倍数 1.5、BTC-USDT-SWAP。方向由止损价自动判断。"
-            ),
-            foreground="#666666",
-        ).grid(
-            row=len(self.FIELD_LABELS) + 1,
-            column=0,
-            columnspan=3,
-            sticky="w",
-            pady=(4, 0),
-        )
-
         buttons = ttk.Frame(outer)
         buttons.grid(row=2, column=0, sticky="ew", pady=12)
         buttons.columnconfigure((0, 1), weight=1)
 
         self.preview_button = ttk.Button(
             buttons,
-            text="读取规则并预览",
+            text="Read Rules & Preview",
             command=self._start_preview,
         )
         self.preview_button.grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
         self.submit_button = ttk.Button(
             buttons,
-            text="确认开仓",
+            text="Confirm Entry",
             command=self._confirm_submit,
             state="disabled",
         )
         self.submit_button.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
-        preview_frame = ttk.LabelFrame(outer, text="订单预览", padding=8)
+        preview_frame = ttk.LabelFrame(outer, text="Order Preview", padding=8)
         preview_frame.grid(row=3, column=0, sticky="nsew")
         outer.rowconfigure(3, weight=1)
         preview_frame.columnconfigure(0, weight=1)
@@ -1013,14 +1072,15 @@ class TradingApp:
         status_label = ttk.Label(
             outer,
             textvariable=self.status,
-            wraplength=590,
+            wraplength=610,
         )
         status_label.grid(row=4, column=0, sticky="ew", pady=(10, 0))
 
         ttk.Label(
             outer,
-            text=f"API 凭证读取自：{ENV_PATH}",
+            text=f"API credentials loaded from: {ENV_PATH}",
             foreground="#666666",
+            wraplength=610,
         ).grid(row=5, column=0, sticky="w", pady=(6, 0))
 
     def _open_new_window(self, _event: object = None) -> str:
@@ -1032,7 +1092,9 @@ class TradingApp:
         if self.current_preview is not None:
             self.current_preview = None
             self.submit_button.configure(state="disabled")
-            self.status.set("参数已更改，请重新读取规则并预览")
+            self.status.set(
+                "Parameters changed. Read the rules and preview again."
+            )
 
     def _start_balance_fetch(self) -> None:
         self.balance_request_id += 1
@@ -1041,7 +1103,7 @@ class TradingApp:
         self.balance_pending = True
         self.balance_button.configure(state="disabled")
         if self.busy_operation is None:
-            self.status.set("正在读取 OKX 实盘 USDT 权益……")
+            self.status.set("Loading live OKX USDT equity...")
         threading.Thread(
             target=self._balance_worker,
             args=(request_id, expected_money),
@@ -1078,14 +1140,14 @@ class TradingApp:
         if event == "balance_error":
             if self.busy_operation is None:
                 self.status.set(
-                    f"读取实盘 USDT 权益失败：{result}。"
-                    "请确认实盘 API 凭证有效，或手动填写资金。"
+                    f"Failed to load live USDT equity: {result}. "
+                    "Check the live API credentials or enter capital manually."
                 )
             return
 
         balance, expected_money = result
         if not isinstance(balance, AccountBalance):
-            raise TypeError("账户余额结果类型错误")
+            raise TypeError("Invalid account balance result type.")
 
         current_money = self.values["money"].get()
         can_replace = (
@@ -1104,18 +1166,19 @@ class TradingApp:
                 self.values["money"].set(balance_text)
             if had_preview and current_money != balance_text:
                 self.status.set(
-                    "OKX 实盘 USDT 权益已更新为 "
-                    f"{balance_text}，请重新读取规则并预览。"
+                    f"Live OKX USDT equity was updated to {balance_text}. "
+                    "Read the rules and preview again."
                 )
             else:
                 self.status.set(
-                    "已读取 OKX 实盘 USDT 权益："
-                    f"{balance_text}（字段 {balance.source_field}）。"
-                    "可继续填写参数并预览。"
+                    f"Live OKX USDT equity loaded: {balance_text} "
+                    f"(source field: {balance.source_field}). "
+                    "Complete the parameters and preview the order."
                 )
         elif self.busy_operation is None:
             self.status.set(
-                "USDT 权益读取完成，但资金已被手动修改，因此未覆盖。"
+                "USDT equity was loaded, but Capital was edited manually, "
+                "so it was not overwritten."
             )
 
     def _raw_values(self) -> dict[str, str]:
@@ -1158,14 +1221,18 @@ class TradingApp:
         try:
             params = parse_trade_input(self._raw_values())
         except ValueError as exc:
-            messagebox.showerror("参数错误", str(exc), parent=self.root)
+            messagebox.showerror(
+                "Invalid Parameters", str(exc), parent=self.root
+            )
             return
 
         revision = self.revision
         self.busy_operation = "preview"
         self.preview_button.configure(state="disabled")
         self.submit_button.configure(state="disabled")
-        self.status.set("正在从 OKX 读取合约规则并计算仓位……")
+        self.status.set(
+            "Loading OKX instrument rules and calculating the position..."
+        )
         threading.Thread(
             target=self._preview_worker,
             args=(params, revision),
@@ -1186,36 +1253,38 @@ class TradingApp:
             return
         preview = self.current_preview
         liquidation_confirmation = (
-            f"预估强平价：{decimal_str(preview.liquidation_price)}\n"
+            "Estimated liquidation price: "
+            f"{decimal_str(preview.liquidation_price)}\n"
             if preview.liquidation_price is not None
-            else "预估强平价：不可用\n"
+            else "Estimated liquidation price: unavailable\n"
         )
         if preview.liquidation_status in {"near", "beyond"}:
             liquidation_confirmation += (
                 liquidation_warning_text(preview) + "\n"
             )
         confirmation = (
-            "这会向 OKX 实盘发送真实订单，可能造成真实资金损失。\n\n"
-            + "环境：实盘（仅实盘）\n"
-            + f"方向：{preview.direction}\n"
-            + f"合约：{preview.params.inst_id}\n"
-            + f"价格：{decimal_str(preview.params.entry_px)}\n"
-            + f"数量：{decimal_str(preview.order_size)} 张\n"
-            + f"止盈：{decimal_str(preview.take_profit)}\n"
-            + f"止损：{decimal_str(preview.params.sl_trigger)}\n"
+            "This sends a real order to OKX live trading and can cause real "
+            "financial loss.\n\n"
+            + "Environment: Live only\n"
+            + f"Direction: {preview.direction}\n"
+            + f"Instrument: {preview.params.inst_id}\n"
+            + f"Entry price: {decimal_str(preview.params.entry_px)}\n"
+            + f"Size: {decimal_str(preview.order_size)} contracts\n"
+            + f"Take profit: {decimal_str(preview.take_profit)}\n"
+            + f"Stop loss: {decimal_str(preview.params.sl_trigger)}\n"
             + liquidation_confirmation
-            + f"净风险：{display_decimal(preview.actual_risk)} USDT"
-            + "（含开仓和止损手续费，不含滑点）\n"
-            + "保守手续费率："
+            + f"Net risk: {display_decimal(preview.actual_risk)} USDT "
+            + "(opening and stop-loss fees included; slippage excluded)\n"
+            + "Conservative fee rate: "
             + display_decimal(
                 preview.fee_rates.conservative_limit_cost_rate * 100,
                 6,
             )
             + "%\n\n"
-            + "确认提交吗？"
+            + "Submit this order?"
         )
         if not messagebox.askyesno(
-            "确认实盘开仓",
+            "Confirm Live Entry",
             confirmation,
             icon="warning",
             parent=self.root,
@@ -1227,7 +1296,9 @@ class TradingApp:
         self._set_form_enabled(False)
         self.preview_button.configure(state="disabled")
         self.submit_button.configure(state="disabled")
-        self.status.set("正在向 OKX 实盘提交订单，请勿重复操作……")
+        self.status.set(
+            "Submitting the order to OKX live trading. Do not submit again..."
+        )
         threading.Thread(
             target=self._submit_worker,
             args=(preview, revision),
@@ -1266,35 +1337,42 @@ class TradingApp:
         if revision != self.revision:
             self.current_preview = None
             self.submit_button.configure(state="disabled")
-            self.status.set("参数在请求期间发生变化，请重新预览")
+            self.status.set(
+                "Parameters changed during the request. Preview again."
+            )
             return
 
         if event == "preview_ok":
             preview = result
             if not isinstance(preview, OrderPreview):
-                raise TypeError("预览结果类型错误")
+                raise TypeError("Invalid preview result type.")
             self.current_preview = preview
             self._set_preview_text(format_preview(preview))
             self.submit_button.configure(state="normal")
             if preview.liquidation_status == "beyond":
                 self.status.set(
-                    "预览完成：严重警告，止损已到达或越过预估强平价。"
+                    "Preview complete: CRITICAL - the stop loss is at or "
+                    "beyond the estimated liquidation price."
                 )
             elif preview.liquidation_status == "near":
                 self.status.set(
-                    "预览完成：警告，止损接近预估强平价。"
+                    "Preview complete: WARNING - the stop loss is close to "
+                    "the estimated liquidation price."
                 )
             else:
-                self.status.set("预览完成。请核对所有参数后再确认开仓。")
+                self.status.set(
+                    "Preview complete. Verify every parameter before "
+                    "confirming the entry."
+                )
             if (
                 preview.liquidation_status in {"near", "beyond"}
                 and preview.liquidation_price is not None
             ):
                 messagebox.showwarning(
-                    "强平风险警告",
+                    "Liquidation Risk Warning",
                     liquidation_warning_text(preview)
                     + "\n\n"
-                    + "预估强平价："
+                    + "Estimated liquidation price: "
                     + decimal_str(preview.liquidation_price),
                     parent=self.root,
                 )
@@ -1303,15 +1381,18 @@ class TradingApp:
         if event == "submit_ok":
             submit_result = result
             if not isinstance(submit_result, SubmitResult):
-                raise TypeError("下单结果类型错误")
+                raise TypeError("Invalid order submission result type.")
             self.current_preview = None
             self.submit_button.configure(state="disabled")
-            self.status.set(f"订单提交成功，订单 ID：{submit_result.order_id}")
+            self.status.set(
+                f"Order submitted successfully. Order ID: "
+                f"{submit_result.order_id}"
+            )
             messagebox.showinfo(
-                "提交成功",
-                "订单已提交。\n"
-                f"订单 ID：{submit_result.order_id}\n"
-                f"账户持仓模式：{submit_result.position_mode}",
+                "Order Submitted",
+                "The order was submitted.\n"
+                f"Order ID: {submit_result.order_id}\n"
+                f"Account position mode: {submit_result.position_mode}",
                 parent=self.root,
             )
             return
@@ -1319,10 +1400,10 @@ class TradingApp:
         self.submit_button.configure(
             state="normal" if self.current_preview is not None else "disabled"
         )
-        action = "预览" if operation == "preview" else "提交订单"
-        self.status.set(f"{action}失败：{result}")
+        action = "Preview" if operation == "preview" else "Order submission"
+        self.status.set(f"{action} failed: {result}")
         messagebox.showerror(
-            f"{action}失败",
+            f"{action} Failed",
             str(result),
             parent=self.root,
         )
@@ -1331,7 +1412,8 @@ class TradingApp:
 def main() -> int:
     if TK_IMPORT_ERROR is not None or tk is None:
         print(
-            "当前 Python 缺少 Tkinter。macOS/Homebrew 可执行：\n"
+            "Tkinter is unavailable in this Python installation. "
+            "On macOS with Homebrew, run:\n"
             "  brew install python-tk@3.14"
         )
         return 1
