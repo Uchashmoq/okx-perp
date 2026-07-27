@@ -29,7 +29,6 @@ else:
 
 ENV_PATH = Path(__file__).with_name(".env")
 MARGIN_MODE = "isolated"
-LIQUIDATION_FEE_BUFFER = Decimal("0.001")
 LIQUIDATION_NEAR_RATIO = Decimal("0.20")
 
 
@@ -50,6 +49,20 @@ class InstrumentSpec:
     lot_size: Decimal
     min_size: Decimal
     tick_size: Decimal
+    inst_family: str = ""
+    fee_group_id: str = ""
+
+
+@dataclass(frozen=True)
+class TradingFeeRates:
+    maker_cost_rate: Decimal
+    taker_cost_rate: Decimal
+    level: str
+    group_id: str
+
+    @property
+    def conservative_limit_cost_rate(self) -> Decimal:
+        return max(self.maker_cost_rate, self.taker_cost_rate)
 
 
 @dataclass(frozen=True)
@@ -76,6 +89,10 @@ class OrderPreview:
     actual_reward: Decimal
     stop_distance_ratio: Decimal
     instrument: InstrumentSpec
+    fee_rates: TradingFeeRates
+    opening_fee: Decimal
+    take_profit_fee: Decimal
+    stop_loss_fee: Decimal
     margin_warning: bool
     liquidation_price: Decimal | None = None
     maintenance_margin_rate: Decimal | None = None
@@ -208,6 +225,11 @@ def instrument_spec_from_response(
         lot_size=lot_size,
         min_size=min_size,
         tick_size=tick_size,
+        inst_family=str(
+            instrument.get("instFamily")
+            or inst_id.removesuffix("-SWAP")
+        ),
+        fee_group_id=str(instrument.get("groupId") or ""),
     )
 
 
@@ -258,8 +280,104 @@ def position_tier_from_response(
     )
 
 
+def trading_fee_rates_from_response(
+    response: Any, fee_group_id: str
+) -> TradingFeeRates:
+    assert_ok(response, "读取账户手续费率")
+    data = response.get("data") or []
+    if not data:
+        raise ValueError("OKX 未返回账户手续费率")
+
+    fee_data = data[0]
+    groups = fee_data.get("feeGroup") or []
+    if groups:
+        if not all(isinstance(group, dict) for group in groups):
+            raise ValueError("OKX 手续费分组数据格式无效")
+        if fee_group_id:
+            selected_group = next(
+                (
+                    group
+                    for group in groups
+                    if str(group.get("groupId") or "") == fee_group_id
+                ),
+                None,
+            )
+            if selected_group is None:
+                returned_group_ids = ", ".join(
+                    str(group.get("groupId") or "?") for group in groups
+                )
+                raise ValueError(
+                    "OKX 未返回当前合约对应的手续费分组 "
+                    f"{fee_group_id}（已返回：{returned_group_ids}）"
+                )
+        elif len(groups) == 1:
+            selected_group = groups[0]
+        else:
+            raise ValueError(
+                "合约规则未提供手续费分组 ID，"
+                "无法从 OKX 返回的多个手续费分组中安全选择"
+            )
+
+        maker_raw = selected_group.get("maker")
+        taker_raw = selected_group.get("taker")
+        selected_group_id = str(selected_group.get("groupId") or fee_group_id)
+    else:
+        maker_raw = fee_data.get("makerU")
+        taker_raw = fee_data.get("takerU")
+        if maker_raw in (None, ""):
+            maker_raw = fee_data.get("maker")
+        if taker_raw in (None, ""):
+            taker_raw = fee_data.get("taker")
+        selected_group_id = fee_group_id
+
+    try:
+        # OKX API：负数表示收取佣金，正数表示返佣。
+        maker_cost_rate = -Decimal(str(maker_raw))
+        taker_cost_rate = -Decimal(str(taker_raw))
+    except InvalidOperation as exc:
+        raise ValueError(
+            f"OKX 手续费率无效：maker={maker_raw}, taker={taker_raw}"
+        ) from exc
+
+    for name, rate in (
+        ("maker", maker_cost_rate),
+        ("taker", taker_cost_rate),
+    ):
+        if not rate.is_finite() or abs(rate) >= Decimal("0.1"):
+            raise ValueError(f"OKX {name} 手续费率异常：{rate}")
+
+    return TradingFeeRates(
+        maker_cost_rate=maker_cost_rate,
+        taker_cost_rate=taker_cost_rate,
+        level=str(fee_data.get("level") or ""),
+        group_id=selected_group_id,
+    )
+
+
+def fetch_trading_fee_rates(
+    inst_family: str, fee_group_id: str
+) -> TradingFeeRates:
+    api_key, api_secret, passphrase = load_credentials()
+    account_api = Account.AccountAPI(
+        api_key=api_key,
+        api_secret_key=api_secret,
+        passphrase=passphrase,
+        flag="0",
+    )
+    try:
+        response = account_api.get_fee_rates(
+            instType="SWAP",
+            instFamily=inst_family,
+        )
+    finally:
+        account_api.close()
+    return trading_fee_rates_from_response(response, fee_group_id)
+
+
 def calculate_preview(
-    params: TradeInput, instrument: InstrumentSpec
+    params: TradeInput,
+    instrument: InstrumentSpec,
+    fee_rates: TradingFeeRates,
 ) -> OrderPreview:
     if params.entry_px % instrument.tick_size != 0:
         raise ValueError(
@@ -279,22 +397,43 @@ def calculate_preview(
     stop_distance = abs(params.entry_px - params.sl_trigger)
     stop_distance_ratio = stop_distance / params.entry_px
     risk_budget = params.money * params.max_lose
-    target_notional = risk_budget / stop_distance_ratio
-
-    raw_take_profit = params.entry_px * (
-        Decimal("1") + direction_sign * stop_distance_ratio * params.bnf
+    opening_fee_rate = fee_rates.conservative_limit_cost_rate
+    take_profit_fee_rate = fee_rates.conservative_limit_cost_rate
+    stop_loss_fee_rate = fee_rates.taker_cost_rate
+    net_stop_loss_per_base = (
+        stop_distance
+        + params.entry_px * opening_fee_rate
+        + params.sl_trigger * stop_loss_fee_rate
     )
-    take_profit_rounding = ROUND_DOWN if is_long else ROUND_UP
+    if net_stop_loss_per_base <= 0:
+        raise ValueError("含手续费的单位止损风险必须大于 0")
+
+    # 净止盈 = bnf × 净止损：
+    # d*(tp-entry) - entry*f_open - tp*f_tp
+    #   = bnf*(abs(entry-stop) + entry*f_open + stop*f_sl)
+    denominator = direction_sign - take_profit_fee_rate
+    if denominator == 0:
+        raise ValueError("止盈手续费率导致止盈公式分母为 0")
+    raw_take_profit = (
+        direction_sign * params.entry_px
+        + params.entry_px * opening_fee_rate
+        + params.bnf * net_stop_loss_per_base
+    ) / denominator
+
+    # 为确保扣费后的盈亏比不低于 bnf，多单向上、空单向下取整。
+    take_profit_rounding = ROUND_UP if is_long else ROUND_DOWN
     take_profit = (
         raw_take_profit / instrument.tick_size
     ).to_integral_value(rounding=take_profit_rounding) * instrument.tick_size
+    if take_profit <= 0:
+        raise ValueError("计算出的止盈价小于等于 0，请降低止盈倍数")
     if (is_long and take_profit <= params.entry_px) or (
         not is_long and take_profit >= params.entry_px
     ):
         raise ValueError("止盈价按价格步长取整后等于入场价，请提高止盈倍数")
 
-    raw_size = target_notional / (
-        instrument.contract_base_size * params.entry_px
+    raw_size = risk_budget / (
+        instrument.contract_base_size * net_stop_loss_per_base
     )
     order_size = (
         raw_size / instrument.lot_size
@@ -308,11 +447,21 @@ def calculate_preview(
 
     notional = order_size * instrument.contract_base_size * params.entry_px
     estimated_margin = notional / Decimal(params.lever)
-    actual_risk = order_size * instrument.contract_base_size * stop_distance
+    base_quantity = order_size * instrument.contract_base_size
+    opening_fee = base_quantity * params.entry_px * opening_fee_rate
+    take_profit_fee = (
+        base_quantity * take_profit * take_profit_fee_rate
+    )
+    stop_loss_fee = (
+        base_quantity * params.sl_trigger * stop_loss_fee_rate
+    )
+    actual_risk = (
+        base_quantity * stop_distance + opening_fee + stop_loss_fee
+    )
     actual_reward = (
-        order_size
-        * instrument.contract_base_size
-        * abs(take_profit - params.entry_px)
+        base_quantity * abs(take_profit - params.entry_px)
+        - opening_fee
+        - take_profit_fee
     )
 
     return OrderPreview(
@@ -329,7 +478,13 @@ def calculate_preview(
         actual_reward=actual_reward,
         stop_distance_ratio=stop_distance_ratio,
         instrument=instrument,
-        margin_warning=estimated_margin > params.money,
+        fee_rates=fee_rates,
+        opening_fee=opening_fee,
+        take_profit_fee=take_profit_fee,
+        stop_loss_fee=stop_loss_fee,
+        margin_warning=(
+            estimated_margin + max(Decimal("0"), opening_fee) > params.money
+        ),
     )
 
 
@@ -345,8 +500,11 @@ def add_liquidation_estimate(
             f"当前填写了 {params.lever} 倍"
         )
 
+    liquidation_fee_rate = max(
+        Decimal("0"), preview.fee_rates.taker_cost_rate
+    )
     mmr_with_buffer = (
-        position_tier.maintenance_margin_rate + LIQUIDATION_FEE_BUFFER
+        position_tier.maintenance_margin_rate + liquidation_fee_rate
     )
     if preview.position_side == "long":
         denominator = Decimal("1") - mmr_with_buffer
@@ -417,7 +575,11 @@ def fetch_preview(params: TradeInput) -> OrderPreview:
     instrument = instrument_spec_from_response(
         instrument_response, params.inst_id
     )
-    preview = calculate_preview(params, instrument)
+    fee_rates = fetch_trading_fee_rates(
+        instrument.inst_family,
+        instrument.fee_group_id,
+    )
+    preview = calculate_preview(params, instrument, fee_rates)
     position_tier = position_tier_from_response(
         tier_response, preview.order_size
     )
@@ -623,24 +785,43 @@ def format_preview(preview: OrderPreview) -> str:
         liquidation_price_line,
         liquidation_warning_text(preview),
         tier_line,
+        (
+            f"账户手续费档位：{preview.fee_rates.level or '未知'}；"
+            f"分组：{preview.fee_rates.group_id or '未知'}"
+        ),
+        (
+            "手续费成本率："
+            f"maker {display_decimal(preview.fee_rates.maker_cost_rate * 100, 6)}%；"
+            f"taker {display_decimal(preview.fee_rates.taker_cost_rate * 100, 6)}%；"
+            "开仓/止盈按较高者，止损按 taker"
+        ),
         f"下单数量：{decimal_str(preview.order_size)} 张",
         f"名义价值：{display_decimal(preview.notional)} USDT",
         f"预估保证金：{display_decimal(preview.estimated_margin)} USDT",
+        (
+            "预估开仓占用（保证金 + 开仓手续费）："
+            f"{display_decimal(preview.estimated_margin + max(Decimal('0'), preview.opening_fee))} "
+            "USDT"
+        ),
         f"风险预算：{display_decimal(preview.risk_budget)} USDT",
-        f"取整后风险：{display_decimal(preview.actual_risk)} USDT",
-        f"取整后盈亏比：{display_decimal(actual_ratio)}",
+        f"预计开仓手续费：{display_decimal(preview.opening_fee)} USDT",
+        f"预计止盈平仓手续费：{display_decimal(preview.take_profit_fee)} USDT",
+        f"预计止损市价手续费：{display_decimal(preview.stop_loss_fee)} USDT",
+        f"取整后净风险（含手续费）：{display_decimal(preview.actual_risk)} USDT",
+        f"取整后净盈亏比（含手续费）：{display_decimal(actual_ratio)}",
         f"止损距离：{display_decimal(preview.stop_distance_ratio * 100)}%",
         f"止损距离 × 杠杆：{display_decimal(leveraged_stop_move * 100)}%",
         (
-            "提醒：预估保证金高于填写的资金，订单可能因余额不足而失败。"
+            "提醒：预估保证金与开仓手续费合计高于填写的资金，"
+            "订单可能因余额不足而失败。"
             if preview.margin_warning
-            else "检查通过：预估保证金未超过填写的资金。"
+            else "检查通过：预估保证金与开仓手续费合计未超过填写的资金。"
         ),
-        "风险值不含手续费和止损市价成交时的滑点。",
+        "风险和止盈已包含交易手续费，但不包含止损滑点与资金费。",
         (
             "强平价假设当前没有同方向逐仓持仓、没有追加保证金，"
-            f"并包含 {display_decimal(LIQUIDATION_FEE_BUFFER * 100)}% "
-            "手续费缓冲；实际强平以 OKX 标记价格和账户显示为准。"
+            "并使用账户 taker 手续费率；实际强平以 OKX "
+            "标记价格和账户显示为准。"
         ),
         "附带止盈止损将在主限价单完全成交后生效。",
     ]
@@ -1023,8 +1204,14 @@ class TradingApp:
             + f"止盈：{decimal_str(preview.take_profit)}\n"
             + f"止损：{decimal_str(preview.params.sl_trigger)}\n"
             + liquidation_confirmation
-            + f"计算风险：{display_decimal(preview.actual_risk)} USDT"
-            + "（不含手续费和滑点）\n\n"
+            + f"净风险：{display_decimal(preview.actual_risk)} USDT"
+            + "（含开仓和止损手续费，不含滑点）\n"
+            + "保守手续费率："
+            + display_decimal(
+                preview.fee_rates.conservative_limit_cost_rate * 100,
+                6,
+            )
+            + "%\n\n"
             + "确认提交吗？"
         )
         if not messagebox.askyesno(
