@@ -181,9 +181,7 @@ def parse_trade_input(values: dict[str, str]) -> TradeInput:
             "Limit entry price and stop-loss trigger must be greater than 0."
         )
     if entry_px == sl_trigger:
-        raise ValueError(
-            "Stop-loss trigger cannot equal the limit entry price."
-        )
+        raise ValueError("Stop-loss trigger cannot equal the limit entry price.")
 
     return TradeInput(
         money=money,
@@ -196,9 +194,7 @@ def parse_trade_input(values: dict[str, str]) -> TradeInput:
     )
 
 
-def instrument_spec_from_response(
-    response: Any, inst_id: str
-) -> InstrumentSpec:
+def instrument_spec_from_response(response: Any, inst_id: str) -> InstrumentSpec:
     assert_ok(response, "Loading instrument rules")
     data = response.get("data") or []
     if not data:
@@ -223,38 +219,28 @@ def instrument_spec_from_response(
         min_size = Decimal(instrument["minSz"])
         tick_size = Decimal(instrument["tickSz"])
     except (InvalidOperation, KeyError) as exc:
-        raise ValueError(
-            f"Instrument rules are incomplete: {instrument}"
-        ) from exc
+        raise ValueError(f"Instrument rules are incomplete: {instrument}") from exc
 
     contract_base_size = contract_value * contract_multiplier
     if min(contract_base_size, lot_size, min_size, tick_size) <= 0:
-        raise ValueError(
-            f"Instrument rules contain invalid values: {instrument}"
-        )
+        raise ValueError(f"Instrument rules contain invalid values: {instrument}")
 
     return InstrumentSpec(
         contract_base_size=contract_base_size,
         lot_size=lot_size,
         min_size=min_size,
         tick_size=tick_size,
-        inst_family=str(
-            instrument.get("instFamily")
-            or inst_id.removesuffix("-SWAP")
-        ),
+        inst_family=str(instrument.get("instFamily") or inst_id.removesuffix("-SWAP")),
         fee_group_id=str(instrument.get("groupId") or ""),
     )
 
 
-def position_tier_from_response(
-    response: Any, order_size: Decimal
-) -> PositionTier:
+def position_tier_from_response(response: Any, order_size: Decimal) -> PositionTier:
     assert_ok(response, "Loading position tiers")
     data = response.get("data") or []
     if not data:
         raise ValueError(
-            "OKX returned no position tiers; liquidation price "
-            "cannot be estimated."
+            "OKX returned no position tiers; liquidation price " "cannot be estimated."
         )
 
     for item in data:
@@ -264,9 +250,7 @@ def position_tier_from_response(
             maintenance_margin_rate = Decimal(item["mmr"])
             max_leverage = Decimal(item["maxLever"])
         except (InvalidOperation, KeyError) as exc:
-            raise ValueError(
-                f"Position tier data is incomplete: {item}"
-            ) from exc
+            raise ValueError(f"Position tier data is incomplete: {item}") from exc
 
         values = (
             min_size,
@@ -275,18 +259,14 @@ def position_tier_from_response(
             max_leverage,
         )
         if any(not value.is_finite() for value in values):
-            raise ValueError(
-                f"Position tier contains non-finite values: {item}"
-            )
+            raise ValueError(f"Position tier contains non-finite values: {item}")
         if (
             min_size < 0
             or max_size <= 0
             or maintenance_margin_rate < 0
             or max_leverage <= 0
         ):
-            raise ValueError(
-                f"Position tier contains invalid values: {item}"
-            )
+            raise ValueError(f"Position tier contains invalid values: {item}")
 
         if min_size <= order_size <= max_size:
             return PositionTier(
@@ -378,9 +358,7 @@ def trading_fee_rates_from_response(
     )
 
 
-def fetch_trading_fee_rates(
-    inst_family: str, fee_group_id: str
-) -> TradingFeeRates:
+def fetch_trading_fee_rates(inst_family: str, fee_group_id: str) -> TradingFeeRates:
     api_key, api_secret, passphrase = load_credentials()
     account_api = Account.AccountAPI(
         api_key=api_key,
@@ -432,18 +410,14 @@ def calculate_preview(
         + params.sl_trigger * stop_loss_fee_rate
     )
     if net_stop_loss_per_base <= 0:
-        raise ValueError(
-            "Net stop-loss risk per base unit must be greater than 0."
-        )
+        raise ValueError("Net stop-loss risk per base unit must be greater than 0.")
 
     # Net take-profit reward = bnf * net stop-loss risk:
     # d*(tp-entry) - entry*f_open - tp*f_tp
     #   = bnf*(abs(entry-stop) + entry*f_open + stop*f_sl)
     denominator = direction_sign - take_profit_fee_rate
     if denominator == 0:
-        raise ValueError(
-            "The take-profit fee rate makes the formula denominator zero."
-        )
+        raise ValueError("The take-profit fee rate makes the formula denominator zero.")
     raw_take_profit = (
         direction_sign * params.entry_px
         + params.entry_px * opening_fee_rate
@@ -452,9 +426,9 @@ def calculate_preview(
 
     # Preserve net reward/risk >= bnf: round long up and short down.
     take_profit_rounding = ROUND_UP if is_long else ROUND_DOWN
-    take_profit = (
-        raw_take_profit / instrument.tick_size
-    ).to_integral_value(rounding=take_profit_rounding) * instrument.tick_size
+    take_profit = (raw_take_profit / instrument.tick_size).to_integral_value(
+        rounding=take_profit_rounding
+    ) * instrument.tick_size
     if take_profit <= 0:
         raise ValueError(
             "Calculated take-profit price is not positive. "
@@ -468,12 +442,10 @@ def calculate_preview(
             "entry price. Increase the take-profit multiple."
         )
 
-    raw_size = risk_budget / (
-        instrument.contract_base_size * net_stop_loss_per_base
-    )
-    order_size = (
-        raw_size / instrument.lot_size
-    ).to_integral_value(rounding=ROUND_DOWN) * instrument.lot_size
+    raw_size = risk_budget / (instrument.contract_base_size * net_stop_loss_per_base)
+    order_size = (raw_size / instrument.lot_size).to_integral_value(
+        rounding=ROUND_DOWN
+    ) * instrument.lot_size
     if order_size < instrument.min_size:
         raise ValueError(
             "Calculated order size "
@@ -486,15 +458,9 @@ def calculate_preview(
     estimated_margin = notional / Decimal(params.lever)
     base_quantity = order_size * instrument.contract_base_size
     opening_fee = base_quantity * params.entry_px * opening_fee_rate
-    take_profit_fee = (
-        base_quantity * take_profit * take_profit_fee_rate
-    )
-    stop_loss_fee = (
-        base_quantity * params.sl_trigger * stop_loss_fee_rate
-    )
-    actual_risk = (
-        base_quantity * stop_distance + opening_fee + stop_loss_fee
-    )
+    take_profit_fee = base_quantity * take_profit * take_profit_fee_rate
+    stop_loss_fee = base_quantity * params.sl_trigger * stop_loss_fee_rate
+    actual_risk = base_quantity * stop_distance + opening_fee + stop_loss_fee
     actual_reward = (
         base_quantity * abs(take_profit - params.entry_px)
         - opening_fee
@@ -538,12 +504,8 @@ def add_liquidation_estimate(
             f"The entered leverage is {params.lever}."
         )
 
-    liquidation_fee_rate = max(
-        Decimal("0"), preview.fee_rates.taker_cost_rate
-    )
-    mmr_with_buffer = (
-        position_tier.maintenance_margin_rate + liquidation_fee_rate
-    )
+    liquidation_fee_rate = max(Decimal("0"), preview.fee_rates.taker_cost_rate)
+    mmr_with_buffer = position_tier.maintenance_margin_rate + liquidation_fee_rate
     if preview.position_side == "long":
         denominator = Decimal("1") - mmr_with_buffer
         if denominator <= 0:
@@ -552,9 +514,7 @@ def add_liquidation_estimate(
                 "long liquidation price."
             )
         raw_liquidation_price = (
-            params.entry_px
-            * (Decimal("1") - Decimal("1") / leverage)
-            / denominator
+            params.entry_px * (Decimal("1") - Decimal("1") / leverage) / denominator
         )
         liquidation_price = (
             raw_liquidation_price / preview.instrument.tick_size
@@ -583,9 +543,7 @@ def add_liquidation_estimate(
     else:
         proximity_ratio = max(Decimal("0"), safety_gap) / liquidation_distance
         liquidation_status = (
-            "near"
-            if proximity_ratio <= LIQUIDATION_NEAR_RATIO
-            else "safe"
+            "near" if proximity_ratio <= LIQUIDATION_NEAR_RATIO else "safe"
         )
 
     return replace(
@@ -613,17 +571,13 @@ def fetch_preview(params: TradeInput) -> OrderPreview:
         )
     finally:
         public_api.close()
-    instrument = instrument_spec_from_response(
-        instrument_response, params.inst_id
-    )
+    instrument = instrument_spec_from_response(instrument_response, params.inst_id)
     fee_rates = fetch_trading_fee_rates(
         instrument.inst_family,
         instrument.fee_group_id,
     )
     preview = calculate_preview(params, instrument, fee_rates)
-    position_tier = position_tier_from_response(
-        tier_response, preview.order_size
-    )
+    position_tier = position_tier_from_response(tier_response, preview.order_size)
     return add_liquidation_estimate(preview, position_tier)
 
 
@@ -638,8 +592,7 @@ def load_credentials() -> tuple[str, str, str]:
     missing = [name for name, value in zip(names, credentials) if not value]
     if missing:
         raise RuntimeError(
-            f"{ENV_PATH.name} is missing OKX credentials: "
-            f"{', '.join(missing)}"
+            f"{ENV_PATH.name} is missing OKX credentials: " f"{', '.join(missing)}"
         )
     return credentials
 
@@ -648,9 +601,7 @@ def usdt_balance_from_response(response: Any) -> AccountBalance:
     assert_ok(response, "Loading USDT account balance")
     account_data = response.get("data") or []
     if not account_data:
-        raise RuntimeError(
-            "Loading USDT account balance failed: empty response data."
-        )
+        raise RuntimeError("Loading USDT account balance failed: empty response data.")
 
     details = account_data[0].get("details") or []
     usdt_detail = next(
@@ -671,9 +622,7 @@ def usdt_balance_from_response(response: Any) -> AccountBalance:
                 f"OKX returned a non-numeric USDT {field}: {raw_value}"
             ) from exc
         if not amount.is_finite() or amount < 0:
-            raise RuntimeError(
-                f"OKX returned an invalid USDT {field}: {raw_value}"
-            )
+            raise RuntimeError(f"OKX returned an invalid USDT {field}: {raw_value}")
         return AccountBalance(amount=amount, source_field=field)
 
     return AccountBalance(amount=Decimal("0"), source_field="eq")
@@ -725,9 +674,7 @@ def submit_order(preview: OrderPreview) -> SubmitResult:
             order_position_side = "net"
             leverage_position_side = ""
         else:
-            raise RuntimeError(
-                f"Unsupported account position mode: {position_mode}"
-            )
+            raise RuntimeError(f"Unsupported account position mode: {position_mode}")
 
         leverage_response = account_api.set_leverage(
             instId=preview.params.inst_id,
@@ -759,8 +706,7 @@ def submit_order(preview: OrderPreview) -> SubmitResult:
         order_id = order_data[0].get("ordId") if order_data else None
         if not order_id:
             raise RuntimeError(
-                "Order was submitted but no order ID was returned: "
-                f"{order_response}"
+                "Order was submitted but no order ID was returned: " f"{order_response}"
             )
         return SubmitResult(order_id=order_id, position_mode=position_mode)
     finally:
@@ -775,9 +721,7 @@ def liquidation_warning_text(preview: OrderPreview) -> str:
             "tool alone to assess liquidation risk."
         )
 
-    price_gap = abs(
-        preview.params.sl_trigger - preview.liquidation_price
-    )
+    price_gap = abs(preview.params.sl_trigger - preview.liquidation_price)
     gap_ratio = price_gap / preview.params.entry_px * Decimal("100")
     if preview.liquidation_status == "beyond":
         return (
@@ -785,9 +729,9 @@ def liquidation_warning_text(preview: OrderPreview) -> str:
             "liquidation price. Liquidation may occur before the stop loss."
         )
     if preview.liquidation_status == "near":
-        proximity = (
-            preview.liquidation_proximity_ratio or Decimal("0")
-        ) * Decimal("100")
+        proximity = (preview.liquidation_proximity_ratio or Decimal("0")) * Decimal(
+            "100"
+        )
         return (
             "⚠️ LIQUIDATION PROXIMITY: The stop-loss price is only "
             f"{display_decimal(price_gap)}"
@@ -811,9 +755,7 @@ def format_preview(preview: OrderPreview) -> str:
         if preview.actual_risk
         else Decimal("0")
     )
-    leveraged_stop_move = (
-        preview.stop_distance_ratio * Decimal(params.lever)
-    )
+    leveraged_stop_move = preview.stop_distance_ratio * Decimal(params.lever)
     if preview.liquidation_price is None:
         liquidation_price_line = "Estimated liquidation price: unavailable"
         tier_line = "Position tier: unavailable"
@@ -878,14 +820,8 @@ def format_preview(preview: OrderPreview) -> str:
             "Rounded net reward-to-risk ratio (fees included): "
             f"{display_decimal(actual_ratio)}"
         ),
-        (
-            "Stop distance: "
-            f"{display_decimal(preview.stop_distance_ratio * 100)}%"
-        ),
-        (
-            "Stop distance x leverage: "
-            f"{display_decimal(leveraged_stop_move * 100)}%"
-        ),
+        ("Stop distance: " f"{display_decimal(preview.stop_distance_ratio * 100)}%"),
+        ("Stop distance x leverage: " f"{display_decimal(leveraged_stop_move * 100)}%"),
         (
             "WARNING: Estimated margin plus the opening fee exceeds the "
             "entered capital. The order may fail due to insufficient balance."
@@ -917,7 +853,7 @@ class TradingApp:
     DEFAULTS = {
         "money": "",
         "max_lose": "0.02",
-        "bnf": "1.5",
+        "bnf": "1.6",
         "lever": "",
         "inst_id": "BTC-USDT-SWAP",
         "entry_px": "",
@@ -947,15 +883,10 @@ class TradingApp:
         self.root.minsize(660, 650)
 
         self.values = {
-            name: tk.StringVar(value=value)
-            for name, value in self.DEFAULTS.items()
+            name: tk.StringVar(value=value) for name, value in self.DEFAULTS.items()
         }
-        self.status = tk.StringVar(
-            value="Loading live OKX account USDT equity..."
-        )
-        self.result_queue: queue.Queue[
-            tuple[str, int, object]
-        ] = queue.Queue()
+        self.status = tk.StringVar(value="Loading live OKX account USDT equity...")
+        self.result_queue: queue.Queue[tuple[str, int, object]] = queue.Queue()
         self.current_preview: OrderPreview | None = None
         self.revision = 0
         self.busy_operation: str | None = None
@@ -1092,9 +1023,7 @@ class TradingApp:
         if self.current_preview is not None:
             self.current_preview = None
             self.submit_button.configure(state="disabled")
-            self.status.set(
-                "Parameters changed. Read the rules and preview again."
-            )
+            self.status.set("Parameters changed. Read the rules and preview again.")
 
     def _start_balance_fetch(self) -> None:
         self.balance_request_id += 1
@@ -1150,10 +1079,7 @@ class TradingApp:
             raise TypeError("Invalid account balance result type.")
 
         current_money = self.values["money"].get()
-        can_replace = (
-            self.busy_operation is None
-            and current_money == expected_money
-        )
+        can_replace = self.busy_operation is None and current_money == expected_money
         if can_replace:
             had_preview = self.current_preview is not None
             balance_text = decimal_str(
@@ -1221,18 +1147,14 @@ class TradingApp:
         try:
             params = parse_trade_input(self._raw_values())
         except ValueError as exc:
-            messagebox.showerror(
-                "Invalid Parameters", str(exc), parent=self.root
-            )
+            messagebox.showerror("Invalid Parameters", str(exc), parent=self.root)
             return
 
         revision = self.revision
         self.busy_operation = "preview"
         self.preview_button.configure(state="disabled")
         self.submit_button.configure(state="disabled")
-        self.status.set(
-            "Loading OKX instrument rules and calculating the position..."
-        )
+        self.status.set("Loading OKX instrument rules and calculating the position...")
         threading.Thread(
             target=self._preview_worker,
             args=(params, revision),
@@ -1259,9 +1181,7 @@ class TradingApp:
             else "Estimated liquidation price: unavailable\n"
         )
         if preview.liquidation_status in {"near", "beyond"}:
-            liquidation_confirmation += (
-                liquidation_warning_text(preview) + "\n"
-            )
+            liquidation_confirmation += liquidation_warning_text(preview) + "\n"
         confirmation = (
             "This sends a real order to OKX live trading and can cause real "
             "financial loss.\n\n"
@@ -1326,9 +1246,7 @@ class TradingApp:
             pass
         self.root.after(100, self._poll_results)
 
-    def _handle_result(
-        self, event: str, revision: int, result: object
-    ) -> None:
+    def _handle_result(self, event: str, revision: int, result: object) -> None:
         operation = self.busy_operation
         self.busy_operation = None
         self._set_form_enabled(True)
@@ -1337,9 +1255,7 @@ class TradingApp:
         if revision != self.revision:
             self.current_preview = None
             self.submit_button.configure(state="disabled")
-            self.status.set(
-                "Parameters changed during the request. Preview again."
-            )
+            self.status.set("Parameters changed during the request. Preview again.")
             return
 
         if event == "preview_ok":
@@ -1385,8 +1301,7 @@ class TradingApp:
             self.current_preview = None
             self.submit_button.configure(state="disabled")
             self.status.set(
-                f"Order submitted successfully. Order ID: "
-                f"{submit_result.order_id}"
+                f"Order submitted successfully. Order ID: " f"{submit_result.order_id}"
             )
             messagebox.showinfo(
                 "Order Submitted",
