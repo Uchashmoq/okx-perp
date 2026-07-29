@@ -883,9 +883,9 @@ class TradingApp:
         self.root.minsize(660, 650)
 
         self.values = {
-            name: tk.StringVar(value=value) for name, value in self.DEFAULTS.items()
+            name: tk.StringVar(value=value) for name, value in self.DEFAULTS.items()  # type: ignore
         }
-        self.status = tk.StringVar(value="Loading live OKX account USDT equity...")
+        self.status = tk.StringVar(value="Loading live OKX account USDT equity...")  # type: ignore
         self.result_queue: queue.Queue[tuple[str, int, object]] = queue.Queue()
         self.current_preview: OrderPreview | None = None
         self.revision = 0
@@ -903,36 +903,36 @@ class TradingApp:
         self.root.after(50, self._start_balance_fetch)
 
     def _build_ui(self) -> None:
-        outer = ttk.Frame(self.root, padding=16)
+        outer = ttk.Frame(self.root, padding=16)  # type: ignore
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
 
-        header = ttk.Frame(outer)
+        header = ttk.Frame(outer)  # type: ignore
         header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
         header.columnconfigure(0, weight=1)
 
-        title = ttk.Label(
+        title = ttk.Label(  # type: ignore
             header,
             text="OKX Perpetual Entry Tool",
             font=("", 17, "bold"),
         )
         title.grid(row=0, column=0, sticky="w")
 
-        ttk.Button(
+        ttk.Button(  # type: ignore
             header,
             text="New Trading Window",
             command=self.new_window_callback,
         ).grid(row=0, column=1, sticky="e", padx=(12, 0))
 
-        form = ttk.LabelFrame(outer, text="Trade Parameters", padding=12)
+        form = ttk.LabelFrame(outer, text="Trade Parameters", padding=12)  # type: ignore
         form.grid(row=1, column=0, sticky="ew")
         form.columnconfigure(1, weight=1)
 
         for row, (name, label) in enumerate(self.FIELD_LABELS):
-            ttk.Label(form, text=label).grid(
+            ttk.Label(form, text=label).grid(  # type: ignore
                 row=row, column=0, sticky="w", padx=(0, 12), pady=5
             )
-            entry = ttk.Entry(form, textvariable=self.values[name])
+            entry = ttk.Entry(form, textvariable=self.values[name])  # type: ignore
             entry.grid(
                 row=row,
                 column=1,
@@ -942,7 +942,7 @@ class TradingApp:
             )
             self.form_widgets.append(entry)
             if name == "money":
-                self.balance_button = ttk.Button(
+                self.balance_button = ttk.Button(  # type: ignore
                     form,
                     text="Refresh",
                     width=9,
@@ -957,18 +957,18 @@ class TradingApp:
                 )
                 self.form_widgets.append(self.balance_button)
 
-        buttons = ttk.Frame(outer)
+        buttons = ttk.Frame(outer)  # type: ignore
         buttons.grid(row=2, column=0, sticky="ew", pady=12)
         buttons.columnconfigure((0, 1), weight=1)
 
-        self.preview_button = ttk.Button(
+        self.preview_button = ttk.Button(  # type: ignore
             buttons,
             text="Read Rules & Preview",
             command=self._start_preview,
         )
         self.preview_button.grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
-        self.submit_button = ttk.Button(
+        self.submit_button = ttk.Button(  # type: ignore
             buttons,
             text="Confirm Entry",
             command=self._confirm_submit,
@@ -976,13 +976,13 @@ class TradingApp:
         )
         self.submit_button.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
-        preview_frame = ttk.LabelFrame(outer, text="Order Preview", padding=8)
+        preview_frame = ttk.LabelFrame(outer, text="Order Preview", padding=8)  # type: ignore
         preview_frame.grid(row=3, column=0, sticky="nsew")
         outer.rowconfigure(3, weight=1)
         preview_frame.columnconfigure(0, weight=1)
         preview_frame.rowconfigure(0, weight=1)
 
-        self.preview_text = tk.Text(
+        self.preview_text = tk.Text(  # type: ignore
             preview_frame,
             height=15,
             wrap="word",
@@ -992,7 +992,7 @@ class TradingApp:
             background="#f7f7f7",
         )
         self.preview_text.grid(row=0, column=0, sticky="nsew")
-        preview_scrollbar = ttk.Scrollbar(
+        preview_scrollbar = ttk.Scrollbar(  # type: ignore
             preview_frame,
             orient="vertical",
             command=self.preview_text.yview,
@@ -1000,14 +1000,14 @@ class TradingApp:
         preview_scrollbar.grid(row=0, column=1, sticky="ns")
         self.preview_text.configure(yscrollcommand=preview_scrollbar.set)
 
-        status_label = ttk.Label(
+        status_label = ttk.Label(  # type: ignore
             outer,
             textvariable=self.status,
             wraplength=610,
         )
         status_label.grid(row=4, column=0, sticky="ew", pady=(10, 0))
 
-        ttk.Label(
+        ttk.Label(  # type: ignore
             outer,
             text=f"API credentials loaded from: {ENV_PATH}",
             foreground="#666666",
@@ -1074,7 +1074,7 @@ class TradingApp:
                 )
             return
 
-        balance, expected_money = result
+        balance, expected_money = result  # type: ignore
         if not isinstance(balance, AccountBalance):
             raise TypeError("Invalid account balance result type.")
 
@@ -1147,7 +1147,7 @@ class TradingApp:
         try:
             params = parse_trade_input(self._raw_values())
         except ValueError as exc:
-            messagebox.showerror("Invalid Parameters", str(exc), parent=self.root)
+            messagebox.showerror("Invalid Parameters", str(exc), parent=self.root)  # type: ignore
             return
 
         revision = self.revision
@@ -1203,7 +1203,7 @@ class TradingApp:
             + "%\n\n"
             + "Submit this order?"
         )
-        if not messagebox.askyesno(
+        if not messagebox.askyesno(  # type: ignore
             "Confirm Live Entry",
             confirmation,
             icon="warning",
@@ -1284,7 +1284,7 @@ class TradingApp:
                 preview.liquidation_status in {"near", "beyond"}
                 and preview.liquidation_price is not None
             ):
-                messagebox.showwarning(
+                messagebox.showwarning(  # type: ignore
                     "Liquidation Risk Warning",
                     liquidation_warning_text(preview)
                     + "\n\n"
@@ -1303,7 +1303,7 @@ class TradingApp:
             self.status.set(
                 f"Order submitted successfully. Order ID: " f"{submit_result.order_id}"
             )
-            messagebox.showinfo(
+            messagebox.showinfo(  # type: ignore
                 "Order Submitted",
                 "The order was submitted.\n"
                 f"Order ID: {submit_result.order_id}\n"
@@ -1317,7 +1317,7 @@ class TradingApp:
         )
         action = "Preview" if operation == "preview" else "Order submission"
         self.status.set(f"{action} failed: {result}")
-        messagebox.showerror(
+        messagebox.showerror(  # type: ignore
             f"{action} Failed",
             str(result),
             parent=self.root,
@@ -1344,7 +1344,7 @@ def main() -> int:
 
     def open_window(window: Any = None) -> None:
         nonlocal next_window_number
-        active_window = window if window is not None else tk.Toplevel(root)
+        active_window = window if window is not None else tk.Toplevel(root)  # type: ignore
         app = TradingApp(
             active_window,
             new_window_callback=open_window,
